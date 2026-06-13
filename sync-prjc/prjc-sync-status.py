@@ -104,7 +104,6 @@ class SyncReport:
 
     upstream_commits: list[Commit] = field(default_factory=list)
     excluded_commits: list[Commit] = field(default_factory=list)
-    sync_commits: list[SyncCommit] = field(default_factory=list)
     synced: list[tuple[Commit, SyncCommit]] = field(default_factory=list)
     missing: list[Commit] = field(default_factory=list)
     out_of_order: list[tuple[SyncCommit, int, int]] = field(default_factory=list)
@@ -320,38 +319,18 @@ def _check_ordering(
 
 def match_commits(upstream: list[Commit], synced: list[SyncCommit]) -> SyncReport:
     """Match upstream commits to [Sync] commits by subject similarity."""
-    report = SyncReport(upstream_commits=upstream, sync_commits=synced)
-
-    # Build subject index for upstream commits
-    upstream_by_subject: dict[str, list[tuple[int, Commit]]] = {}
-    for idx, c in enumerate(upstream):
-        key = _normalize_subject(c.subject)
-        upstream_by_subject.setdefault(key, []).append((idx, c))
+    report = SyncReport(upstream_commits=upstream)
 
     matched_upstream: set[str] = set()
-    matched_sync: set[str] = set()
     sync_order: list[tuple[SyncCommit, int]] = []
 
-    # Pass 1: exact subject match (after normalization)
+    # Identical subjects score 1.0, so the single fuzzy pass subsumes exact
+    # matching; ties resolve to the first unmatched upstream commit.
     for sc in synced:
-        key = _normalize_subject(sc.upstream_subject or sc.subject)
-        if key in upstream_by_subject:
-            for idx, uc in upstream_by_subject[key]:
-                if uc.hash not in matched_upstream:
-                    report.synced.append((uc, sc))
-                    matched_upstream.add(uc.hash)
-                    matched_sync.add(sc.hash)
-                    sync_order.append((sc, idx))
-                    break
-
-    # Pass 2: fuzzy match remaining by word overlap
-    unmatched_sync_list = [s for s in synced if s.hash not in matched_sync]
-    for sc in unmatched_sync_list:
         best_match, best_idx = _fuzzy_match(sc, upstream, matched_upstream)
         if best_match is not None:
             report.synced.append((best_match, sc))
             matched_upstream.add(best_match.hash)
-            matched_sync.add(sc.hash)
             sync_order.append((sc, best_idx))
 
     report.missing = [c for c in upstream if c.hash not in matched_upstream]
