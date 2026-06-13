@@ -1,0 +1,4 @@
+[flake8]
+# Let black own formatting. E203 (slice colon) and E501 (line length) are
+# black's domain — it wraps what it can and leaves unsplittable strings long.
+extend-ignore = E203, E501
