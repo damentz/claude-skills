@@ -89,25 +89,20 @@ done < <(zk for-each-ref --format='%(committerdate:unix) %(objectname) %(refname
 
 section "Unported scheduler commits"
 declare -a own=('kernel/sched/alt_*' kernel/sched/pds.h kernel/sched/bmq.h)
-declare synced commit hash symbol match found
-synced=$(zk log --format=%s "v$series..$ref")
-while [[ "$last_version" != "$version" ]] && read -r commit; do
-    hash=$(zk log -1 --format=%B "$commit" | grep -Po '^(commit |\[ Upstream commit )\K[0-9a-f]{40}' | head -n1) || true
-    [[ -z "$hash" ]] || ! grep -qF "[Sync] ${hash:0:12}" <<< "$synced" || continue
-    found=''
-    # Functions named by a hunk header or by a changed line that starts a definition
-    while read -r symbol; do
-        match=$(zk grep -nP "^(#define\s+|([A-Za-z_][\w\s*]*[\s*])?)$symbol\s*\((?!.*;\s*$)" "$ref" -- "${own[@]}" \
-            | head -n1 | cut -d: -f2,3) || true
-        [[ -z "$match" ]] || found+=" $symbol ($match)"
-    done < <(zk show --format= "$commit" -- kernel/sched \
-        | sed -nE 's/^(@@ [^@]*@@ |[-+])([A-Za-z_#].*)/\2/p' | grep -Po '^[^(=]*?\K\b\w+(?=\()' | sort -u)
-    if [[ -n "$found" ]]; then
-        finding "$(zk log -1 --format='%h %s' "$commit"):$found"
-    else
-        echo "$(zk log -1 --format='%h %s' "$commit"): no copy in alt_*"
-    fi
-done < <(zk log --no-merges --format=%h "v${last_version%.0}..v${version%.0}" -- kernel/sched "${own[@]/#/:(exclude)}")
+declare unported='' line
+declare -i status=0
+if [[ "$last_version" != "$version" ]]; then
+    unported=$(cd "$ZEN" && "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../../sync-prjc/prjc-sync-status.py" \
+        --branch "$ref" --missing "v${last_version%.0}" "v${version%.0}") || status=$?
+fi
+# Exit status 1 with lines lists the missing commits, any other failure must not pass
+if (( status == 1 )) && [[ -n "$unported" ]]; then
+    while read -r line; do finding "$line"; done <<< "$unported"
+elif (( status )); then
+    finding "prjc-sync-status.py failed with exit status $status"
+else
+    echo "none"
+fi
 
 section "Files to build"
 {

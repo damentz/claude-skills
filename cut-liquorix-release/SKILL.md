@@ -22,7 +22,7 @@ Run `$SKILL/scripts/precut.sh`.  `READY` names both tags: go on.
 
 The check reads `origin/X.Y/main`, so a fix counts only when it is on its feature branch, merged into main and pushed.  Steven usually does that himself; offer to do it, and get his go for the merge and the pushes.  Then run the check again.
 
-`no copy in alt_*` is a match on function names only.  Read the diff of each such commit whose subject does not start with `sched_ext:`: a changed struct, table or constant that `alt_*` also has is a finding too.
+Commits that `~/Documents/prjc-sync-*/LEDGER.md` lists as skipped are settled.  The scheduler check matches by name; step 1 of `sync-prjc` says how to read the commits that it cannot match.
 
 ## 2. Build what is risky
 

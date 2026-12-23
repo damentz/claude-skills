@@ -1,150 +1,65 @@
 ---
 name: sync-prjc
-description: This skill should be used when the user asks to "sync Project-C", "port upstream scheduler commits", "sync sched commits to prjc", "update alt_core from mainline", or discusses porting kernel/sched changes to Project-C's alternative scheduler. Guides the full workflow of identifying, evaluating, adapting, and build-testing upstream scheduler commits for Project-C.
-version: 1.0.0
+description: Use when Steven asks to sync Project-C or to port upstream scheduler commits to X.Y/prjc (alt_core, alt_sched), after a stable merge or for a new kernel series, or when a release check reports an unported scheduler commit.
 ---
 
-# Sync Upstream Scheduler Commits to Project-C
+# Sync upstream scheduler commits to Project-C
 
-This skill implements the methodology for porting upstream Linux kernel scheduler commits to the Project-C alternative scheduler (alt_core).
+Project-C has its own copies of mainline scheduler functions in `kernel/sched/alt_*`, `pds.h` and `bmq.h`.  A merge of mainline or stable changes `core.c` and `sched.h` and leaves those **copies** behind.  A sync brings one mainline commit to its copy.
 
-## Overview
+The rules for `X.Y/prjc` are in `~/src/zen/AGENTS.md`, sections "Project-C", "Build gate" and "Commit messages": which files a commit may touch, when a commit is ported, comments, and the language of a commit body.  This skill adds the steps.  The repository is `~/src/zen/zen-kernel`.
 
-Project-C maintains an alternative CPU scheduler (`kernel/sched/alt_core.c`, `alt_core.h`, and related `alt_*` files) that must be kept in sync with upstream `kernel/sched/` changes. Between kernel version tags or branches, every commit touching `kernel/sched/` must be evaluated for relevance to Project-C and adapted if applicable.
-
-## Repository Layout
-
-- **Repo:** `~/src/zen/zen-kernel`
-- **Branch naming:** `<version>/prjc` (e.g., `6.19/prjc`) for Project-C work
-- **Main branch:** `<version>/main` for build integration testing
-- **Release tags:** `v<version>-prjc-r<N>` (e.g., `v6.19-prjc-r2`)
-
-### Project-C Files
-
-The alternative scheduler lives in these files under `kernel/sched/`:
-
-- `alt_core.c` — main scheduler core (primary sync target)
-- `alt_core.h` — core header
-- `alt_sched.h` — scheduler header
-- `alt_debug.c` — debug support
-- `alt_topology.c` / `alt_topology.h` — topology handling
-- `bmq.h` — BMQ scheduler policy
-- `pds.h` — PDS scheduler policy (currently preferred)
-
-## Workflow
-
-### Step 1: Identify the Commit Range
-
-The user provides two reference points (tags, branches, or commit SHAs) representing the upstream range to sync. Use `prjc-sync-status.py` (located alongside this skill at `~/.claude/skills/sync-prjc/prjc-sync-status.py`) to do the heavy lifting:
+## 1. List what is owed
 
 ```bash
-# From inside the kernel repo on the prjc branch:
-python3 ~/.claude/skills/sync-prjc/prjc-sync-status.py <upstream-start> <upstream-end>
-
+cd ~/src/zen/zen-kernel && python3 ~/.claude/skills/sync-prjc/prjc-sync-status.py <start> <end>
 ```
 
-The script:
-- Collects all upstream `kernel/sched/` commits in the range, excluding Project-C-only files (`alt_*`, `bmq.h`, `pds.h`)
-- Scans the current branch for `[Sync]` commits and matches them to upstream by subject
-- Reports three sections: **Synced**, **Missing**, and **Out-of-order**
+| Case | Range |
+| --- | --- |
+| a stable merge | the "Next range" of the newest `~/Documents/prjc-sync-*/LEDGER.md` to `v<new stable>` |
+| a new series | `v<previous series>` to `vX.Y`, on top of Project-C's own release for it (remote `linux-prjc`) |
 
-**Commit ordering in the output:** all lists are in **chronological order (oldest first)**. When working through the Missing list, start from the top — those are the earliest upstream commits and should be ported first.
+The end is always a released tag: a commit that is only in `linus` or `tip` waits for its release.  The script reads `X.Y/prjc` without a checkout (`--branch` for another ref).
 
-Optional flags:
-- `--test-merge` — attempt a test merge of the current prjc branch into a temp branch at `<upstream-end>` to detect conflicts
-- `--main-branch <name>` — use an existing branch (e.g., `6.19/main`) for the test merge instead of creating a temp one
+- **Missing** commits change a function or type that `alt_*` also defines and have no `[Sync]` commit.  Work through them oldest first.
+- **No copy** commits (`--show-excluded`) had no match by name.  Read the subjects, and the diff of each one that is not `sched_ext:`, `sched/fair:`, `sched/deadline:` or `sched/pelt:`, for a change that the name match cannot see.
 
-### Step 2: Evaluate Each Commit for Relevance
+## 2. Judge each missing commit
 
-For each commit in the range, determine if it applies to Project-C. Read the full diff:
+The same ledger lists the commits that were already judged and skipped.  They are closed.
 
-```bash
-git show <commit-hash> -- kernel/sched/
+Read the whole mainline diff and the copy side by side.  The question is whether the copy still has the lines that the commit changes.
+
+- **It has them: port.**  Port it also when the defect cannot occur in Project-C today, and say so in the body.  The purpose is that the two copies stay the same.
+- **It does not have them:** the commit works on something that Project-C replaced, such as CFS delayed dequeue, scheduling classes, proxy execution or core scheduling.  Skip it, with that reason.
+- **The change is in a shared file** (`syscalls.c`, `topology.c`, `cputime.c`, `include/`): the merge into main brings it.  Port only the part that has a copy in `alt_*`.
+
+Every missing commit ends as a port or as a skip with a reason.
+
+## 3. Port, one commit each
+
+Work in a scratch worktree of the branch: `git worktree add /tmp/prjc-sync X.Y/prjc`.
+
+Make the change as mainline does it, in the shape of the copy.  Subject, with the first 12 digits of the **mainline** hash (a stable commit names it in its body) and the unchanged mainline subject:
+
+```
+sched/alt: [Sync] f9530b318335 sched: Add assert_balance_callbacks_empty helper
 ```
 
-**Categories of commits:**
+The body of a sync says, in this order, and this order replaces the two paragraphs of a fix commit:
 
-1. **Directly applicable** — Changes to shared code paths that exist in both mainline `core.c` and `alt_core.c` (e.g., `sched/mmcid`, `sched/core` changes to functions also present in alt_core). These MUST be ported.
+1. what the mainline commit changes, and which stable release has it as which commit;
+2. what the function does and what was wrong;
+3. the change, "as mainline does";
+4. that Project-C has its own copy in which file, that the merge does not change it, and what differs for Project-C.
 
-2. **Not applicable** — Changes specific to mainline scheduler classes that Project-C replaces entirely (e.g., CFS/EEVDF internals in `fair.c`, `rt.c` class-specific logic, `ext.c`/sched_ext internals). These can be skipped.
+`Signed-off-by:` is the only trailer; `Fixes:` names a mainline commit and stays out.  Models: the `[Sync]` commits for `3b1c7c74a6da` and `7dbc307b6c72` (`git log --grep`).  Small changes without an effect on scheduling can share one commit, `sched/alt: [Sync] Small updates from mainline`, whose body names each as `Commit <hash> ("<subject>")`.  The script reads the hashes from both forms and takes every hash in a `[Sync]` body as ported, so name only commits that the port covers.
 
-3. **Partially applicable** — Changes that touch shared infrastructure but need adaptation for Project-C's different data structures and scheduling logic.
+## 4. Build and hand over
 
-**Key indicators for applicability:**
-- Does the commit modify functions that also exist in `alt_core.c`? (Check with `grep`)
-- Does it touch `struct rq`, `struct task_struct` scheduler fields, or other shared structures?
-- Is it a fix for a subsystem used by both schedulers (e.g., `mm_cid`, cpufreq, topology)?
-- Does it modify `Kconfig`, `Makefile`, or headers included by `alt_sched.h`?
+Run the build gate with the objects of the changed files, then run step 1 again: only the skipped commits may still be listed.
 
-### Step 3: Adapt and Apply Each Relevant Commit
+Show Steven the new commits, the skips with their reasons, and the build result.  The merge into `X.Y/main` and each push wait for his go.  Then remove the worktree.
 
-For each applicable commit, create a corresponding commit on the prjc branch.
-
-**Commit message convention:**
-```
-sched/alt: [Sync] <upstream-commit-hash> <upstream-subject-line>
-```
-
-Example:
-```
-sched/alt: [Sync] 81f70f0ee9ea sched/mmcid: Avoid full tasklist walks
-```
-
-If the upstream commit hash is not available or the change is a batch sync:
-```
-sched/alt: [Sync] <upstream-subject-line>
-```
-
-**Adaptation guidelines:**
-- The change must be applied to the `alt_*` files, NOT to mainline `core.c`/`fair.c`
-- Project-C uses different run queue structures — adapt field names and locking accordingly
-- Functions may have different signatures or not exist — create stubs or adapt as needed
-- If the upstream commit modifies a function that Project-C overrides entirely, adapt the fix to Project-C's version of that function
-- Preserve the intent/fix of the upstream commit even if the implementation differs significantly
-
-### Step 4: Build Test
-
-After porting a batch of commits (or all commits in the range), merge the prjc branch into the main branch temporarily and test a full kernel build:
-
-```bash
-# Switch to the main branch
-git checkout <version>/main
-
-# Merge the prjc branch
-git merge <version>/prjc
-
-# Extract current running kernel config for build testing
-zcat /proc/config.gz > .config
-
-# Update config for any new options
-make olddefconfig
-
-# Build vmlinux only (faster validation)
-make -j$(nproc) vmlinux
-```
-
-**If the build fails:**
-- Identify the error and which sync commit introduced it
-- Fix on the prjc branch, then re-merge and re-test
-- Common issues: missing function prototypes, changed struct fields, `#ifdef CONFIG_SCHED_ALT` guard mismatches
-
-**After successful build:**
-- The merge into main was only for testing — the prjc branch is the source of truth for sync commits
-- Inform the user of results so they can decide whether to keep the merge or reset
-
-### Step 5: Document Skipped Commits
-
-For commits evaluated as not applicable, briefly note why so the user has a record. Group by reason:
-
-- **CFS/EEVDF-only:** commits touching only `fair.c` internals
-- **RT-class-only:** commits touching only `rt.c` class internals
-- **sched_ext-only:** commits touching only `ext.c`/`ext_idle.c`
-- **Deadline-class-only:** commits touching only `deadline.c` class internals (unless they affect shared PI-boosting paths)
-
-## Important Notes
-
-- Always read the existing `alt_core.c` implementation of a function before porting a change to understand Project-C's version of the code
-- Some upstream commits may require changes across multiple `alt_*` files
-- The `[Sync]` tag in commit messages is critical for tracking which upstream commits have been ported
-- When in doubt about applicability, err on the side of porting — it's easier to revert an unnecessary port than to debug a missing one later
-- **Do not add new comments or commentary to ported code.** Port the upstream change as-is without adding explanatory comments, TODO notes, or inline documentation. If you believe a comment is truly essential for correctness, ask the user before adding it
+The script lists a skipped commit again on every run over its range.  Write each skip with its reason into the ledger, and the new "Next range".
